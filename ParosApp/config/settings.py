@@ -148,6 +148,7 @@ CAT_PERSONAL = "Personal"
 CAT_PLANEACION = "Planeación"
 CAT_MTTO_PLAN = "Mantenimiento planeado"
 CAT_PARO_PLAN = "Paro planeado"
+CAT_DEMANDA = "Demanda / almacén"   # sin venta: no es pérdida de la línea
 
 # ---------------------------------------------------------------------------
 # MOTIVOS ACTIVOS: (nombre, tipo, categoría, descripción para el operador)
@@ -159,10 +160,12 @@ CAT_PARO_PLAN = "Paro planeado"
 # ---------------------------------------------------------------------------
 MOTIVOS = [
     ("Cambio de Producto", PROGRAMADO, CAT_CAMBIOS,
-     "Paro planeado para pasar de un producto a otro: vaciado, limpieza, "
-     "cambio de color y de plato/navajas del producto nuevo. Si el cambio se "
-     "alarga por un error o porque faltó algo (color, harina), registra ese "
-     "tiempo extra con su propio motivo."),
+     "Paro planeado para pasar de un producto a otro según el programa: "
+     "vaciado, limpieza, cambio de color y de plato/navajas del producto "
+     "nuevo. Si cambias el plato PORQUE cambia el producto, es este motivo, "
+     "NO «Cambio de Plato / Navajas». Si el cambio se alarga por un error o "
+     "porque faltó algo (color, harina), registra ese tiempo extra con su "
+     "propio motivo."),
     ("Falta de Harina en tolvas de Extrusión", NO_PROGRAMADO, CAT_ABASTO,
      "El extrusor no puede arrancar o se detiene porque no hay harina "
      "suficiente: molienda va retrasada o no ha formado colchón. "
@@ -178,21 +181,28 @@ MOTIVOS = [
      "Falla mecánica o eléctrica de potencia que obliga a reparar: cojinetes "
      "calientes, cadenas, bandas, poleas, motores, flechas, soldadura, "
      "tuberías. Área = donde está el equipo que falló. Si falló un sensor, "
-     "PLC o señal → «Instrumentación». Si ya se diagnosticó y solo se espera "
-     "la pieza → «Espera de Refacción»."),
+     "PLC o señal → «Instrumentación». Si la pieza sale a taller o torno: "
+     "CIERRA este paro a la hora en que sale la pieza y abre «Espera de "
+     "Refacción». Cuando la pieza regresa, abre un NUEVO «MTTTO Correctivo» "
+     "para el montaje y las pruebas, y escribe en la descripción "
+     "«continuación de» + el ID del primer correctivo."),
     ("Cambio de Plato / Navajas", NO_PROGRAMADO, CAT_CAMBIOS,
-     "Paro NO planeado para cambiar o limpiar plato (dado) o navajas por "
-     "taponamiento, desgaste, croqueta deforme o corte malo. Si el cambio es "
-     "parte de un cambio de producto → «Cambio de Producto». Si el plato se "
-     "tapó con fierros → «Material Extraño / Metales»."
-     "Si es taponamiento por mala molienda «Error Operativo» "),
+     "Paro NO planeado para cambiar o limpiar plato (dado) o navajas. "
+     "OBLIGATORIO: escribe la CAUSA en la descripción: «tapado con maíz / "
+     "harina gruesa», «navaja sin filo», «croqueta deforme», etc. "
+     "Si el plato se cambia porque cambia el producto → «Cambio de Producto». "
+     "Si el plato se tapó con fierros → «Material Extraño / Metales». Si "
+     "además hubo que desviar la harina por el bypass y volver a molerla → "
+     "«Harina No Conforme»."),
     ("Secuencia de producción", NO_PROGRAMADO, CAT_PLANEACION,
-    "Paro para cambiar de producto según el orden de fabricación definido en la programación. "
-    "O por cambio repentino en la programación (urgencia)"
-    "Incluye el tiempo de limpieza, purga, cambio de formulación o de plato/punta, y ajustes de "
-    "arranque al pasar de una orden a otra (por ejemplo, de una formulación de perro a una de gato). "
-    "No incluye paros por falta de programación (Error de Programación), por tiempo insuficiente "
-    "para producir o por decisiones de operación (Programa de Operación), ni por falta de materia prima."),
+     "Cambio de producto NO planeado: se cambió la programación de último "
+     "momento (pedido urgente, cambio de prioridad) y hubo que parar para "
+     "cambiar de orden. Incluye limpieza, purga, cambio de formulación o de "
+     "plato/punta y ajustes de arranque. Si el cambio ya venía en el programa "
+     "→ «Cambio de Producto». Si el programa venía mal → «Error de "
+     "Programación». Si no se arranca por poco tiempo o un solo extrusor → "
+     "«Programa de Operación». Si falta materia prima → «Falta de Materia "
+     "Prima»."),
     ("Paro Planta Programado", PROGRAMADO, CAT_PARO_PLAN,
      "Paro total planificado: días festivos, fin de semana sin producción, "
      "mantenimiento mayor, inventario."),
@@ -204,7 +214,8 @@ MOTIVOS = [
     ("Falta de Materia Prima", NO_PROGRAMADO, CAT_ABASTO,
      "Falta un insumo o material: maíz, pasta de soya, harina de carne, "
      "aceite, vitaminas, colorante, costales o tarimas. Escribe en la "
-     "descripción QUÉ faltó. Si el insumo sí hay pero no llega por falla del "
+     "descripción QUÉ faltó. Si sí hay tarimas pero todas están ocupadas con "
+     "producto en el almacén → «Almacén Lleno (baja venta)». Si el insumo sí hay pero no llega por falla del "
      "transportador → «MTTTO Correctivo» (Área TRANSPORTE DE MATERIAL)."),
     ("Falta de Servicios", NO_PROGRAMADO, CAT_SERVICIOS,
      "Se cae un servicio de planta: luz (CFE, apagón, bajón), vapor o "
@@ -216,7 +227,8 @@ MOTIVOS = [
     ("Programa de Operación", PROGRAMADO, CAT_PLANEACION,
      "Por decisión no se arranca o se detiene la línea: queda poco tiempo "
      "para producir, se trabaja con un solo extrusor, o el molino está "
-     "moliendo otro producto según la secuencia del programa. Si la harina "
+     "moliendo otro producto según la secuencia del programa, o se decidió "
+     "con anticipación no producir por baja venta. Si la harina "
      "falta por retraso de molienda → «Falta de Harina en tolvas de "
      "Extrusión»."),
     ("Instrumentación", NO_PROGRAMADO, CAT_FALLA,
@@ -229,7 +241,9 @@ MOTIVOS = [
      "reparar a taller o torno externo, o se espera refacción de almacén o "
      "proveedor. El diagnóstico y desarme van en «MTTTO Correctivo»; cuando "
      "la pieza sale a reparar, CIERRA ese paro y abre uno nuevo con este "
-     "motivo. Escribe qué pieza y a dónde se llevó."),
+     "motivo (si pasa de turno, márcalo «Continúa»). Cuando la pieza LLEGA, "
+     "cierra este paro y abre un nuevo «MTTTO Correctivo» para el montaje. "
+     "Escribe qué pieza, a dónde se llevó y el ID del correctivo."),
     ("Atascamiento / Taponamiento", NO_PROGRAMADO, CAT_FLUJO,
      "Material atorado que hay que destapar a mano: ciclón, termo, "
      "succionador, elevador, rastra, tolva. Incluye el disparo del motor por "
@@ -239,7 +253,16 @@ MOTIVOS = [
      "La línea se detiene porque el proceso siguiente está lleno y no hay "
      "dónde recibir producto (tolvas de PT, supersacos). Si se llenaron "
      "porque el equipo siguiente falló (ej. cosedora) → «MTTTO Correctivo» "
-     "con el área de ese equipo."),
+     "con el área de ese equipo. Si no se puede envasar porque el almacén "
+     "está lleno o no hay tarimas libres → «Almacén Lleno (baja venta)»."),
+    ("Almacén Lleno (baja venta)", PROGRAMADO, CAT_DEMANDA,
+     "Se detiene la línea porque el almacén de producto terminado está "
+     "lleno por baja venta: no hay espacio para estibar o todas las tarimas "
+     "están ocupadas con producto. Área = EMPAQUE. Escribe en la descripción "
+     "la causa: «sin tarimas libres» o «sin espacio en almacén». Si las "
+     "tarimas faltan porque no se compraron o no llegaron → «Falta de "
+     "Materia Prima». Si desde el programa ya se había decidido no producir "
+     "→ «Programa de Operación»."),
     ("Arranque de Línea ", PROGRAMADO, CAT_CAMBIOS,
      "Tiempo estándar de puesta en marcha y estabilización de una línea "
      "antes de producir. Si el arranque se retrasa por un error → «Error "

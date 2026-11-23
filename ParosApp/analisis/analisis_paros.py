@@ -298,6 +298,81 @@ def construir_eventos(paros: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
 
 # ------------------------------------------------------------------------------
+# 4b) CADENAS DE FALLA: Correctivo → Espera de Refacción → Correctivo (montaje)
+# ------------------------------------------------------------------------------
+_RE_ID = re.compile(r"P-\d{8}-\d{6}")
+VENTANA_CADENA = timedelta(hours=2)
+VENTANA_CONTIGUO = timedelta(minutes=10)
+
+
+def unir_cadenas_falla(ev: pd.DataFrame) -> pd.DataFrame:
+    """
+    Una falla que necesita una pieza de taller se captura en varios paros:
+      MTTTO Correctivo (diagnóstico, desarme)  →  Espera de Refacción  →
+      MTTTO Correctivo (montaje, pruebas)
+    Para confiabilidad es UNA sola falla. Se unen los eslabones cuando:
+      · la descripción menciona el ID de un eslabón anterior, o
+      · misma línea y equipo, y cada eslabón empieza a ≤ 2 h del fin del
+        anterior, pasando por una Espera de Refacción, o
+      · misma línea y equipo, y un correctivo empieza a ≤ 10 min de que
+        terminó el anterior (se abrió uno nuevo en vez de marcar «Continúa»).
+        Dos correctivos separados por más tiempo y sin espera NO se unen.
+    Agrega a `ev` las columnas: cadena (ID del primer eslabón), es_espera.
+    """
+    ev = ev.copy()
+    ev["es_espera"] = ev["motivo_n"].isin(MOTIVOS_ESPERA)
+    ev["es_falla_eq"] = ev["motivo_n"].isin(MOTIVOS_FALLA_EQUIPO) & ~ev["programado"]
+    ev["cadena"] = ev["id_paro"]
+    cand = ev[(ev["es_espera"] | ev["es_falla_eq"]) & ev["inicio"].notna()].sort_values("inicio")
+    alias, fin, ultimo_tipo, abierta = {}, {}, {}, {}
+    for r in cand.itertuples():
+        cid = None
+        for ref in _RE_ID.findall(str(r.descripcion)):
+            if ref in alias and ref != r.id_paro:
+                cid = alias[ref]
+                break
+        clave = (r.linea_n, r.equipo_n)
+        if cid is None and clave in abierta:
+            c = abierta[clave]
+            # Solo se une lo que empieza cuando TERMINA el eslabón anterior; un
+            # paro que arranca a la mitad de otro es otra falla simultánea.
+            despues = r.inicio >= fin[c] - VENTANA_CONTIGUO
+            cerca = despues and r.inicio <= fin[c] + VENTANA_CADENA
+            contiguo = despues and r.inicio <= fin[c] + VENTANA_CONTIGUO
+            if cerca and (r.es_espera or ultimo_tipo[c] == "espera") or contiguo:
+                cid = c
+        if cid is None:
+            cid = r.id_paro
+            fin[cid] = r.fin
+        alias[r.id_paro] = cid
+        fin[cid] = max(fin[cid], r.fin)
+        ultimo_tipo[cid] = "espera" if r.es_espera else "correctivo"
+        abierta[clave] = cid
+    ev["cadena"] = ev["id_paro"].map(alias).fillna(ev["id_paro"])
+    return ev
+
+
+def eventos_de_falla(ev: pd.DataFrame) -> pd.DataFrame:
+    """Un renglón por FALLA (cadena con al menos un correctivo)."""
+    c = ev[ev["es_falla_eq"] | ev["es_espera"]]
+    filas = []
+    for cid, g in c.groupby("cadena"):
+        if not g["es_falla_eq"].any():
+            continue                      # espera suelta: suma horas, no es falla
+        g = g.sort_values("inicio")
+        base = g[g["es_falla_eq"]].iloc[0].to_dict()
+        base.update({
+            "id_paro": cid, "inicio": g["inicio"].min(), "fin": g["fin"].max(),
+            "horas": g["horas"].sum(),
+            "horas_reparacion": g.loc[g["es_falla_eq"], "horas"].sum(),
+            "horas_espera": g.loc[g["es_espera"], "horas"].sum(),
+            "eslabones": len(g), "ids_cadena": ", ".join(g["id_paro"]),
+        })
+        filas.append(base)
+    return pd.DataFrame(filas)
+
+
+# ------------------------------------------------------------------------------
 # 5) RELOJ DE OPERACIÓN POR LÍNEA (unión de intervalos de paro)
 # ------------------------------------------------------------------------------
 class RelojOperacion:
@@ -429,6 +504,15 @@ def construir_cierres(eventos: pd.DataFrame, acrs: pd.DataFrame,
             leg["empresa"], leg["dur_int"] = "LEGACY", ""
             fuentes.append(leg)
 
+    # Los eslabones de una cadena toman el inicio/fin/horas de la falla completa
+    if "cadena" in eventos.columns:
+        fallas = eventos_de_falla(eventos).set_index("id_paro")
+        eventos = eventos.copy()
+        for col in ("inicio", "fin", "horas"):
+            eventos[col] = [fallas.at[c, col] if c in fallas.index else v
+                            for c, v in zip(eventos["cadena"], eventos[col])]
+    else:
+        eventos = eventos.assign(cadena=eventos["id_paro"])
     ev = eventos.set_index("id_paro")
     for fuente in fuentes:
         for _, r in fuente.iterrows():
@@ -453,7 +537,7 @@ def construir_cierres(eventos: pd.DataFrame, acrs: pd.DataFrame,
                     evento = "SIN EFECTO EN VIDA"
                 eq_cat = equipo_de_componente(catalogo, comp, e["equipo"]) if comp else ""
                 filas.append({
-                    "id_paro": pid, "empresa": r["empresa"],
+                    "id_paro": pid, "cadena": e["cadena"], "empresa": r["empresa"],
                     "inicio": e["inicio"], "fin": e["fin"],
                     "linea": e["linea"], "linea_n": e["linea_n"],
                     "equipo_paro": e["equipo"],
@@ -567,7 +651,7 @@ def historial_vidas(cierres: pd.DataFrame, reloj: RelojOperacion) -> pd.DataFram
                   & (cierres["componente_n"] != "") & cierres["inicio"].notna()]
     filas = []
     for (ln, eq, comp), g in ren.groupby(["linea_n", "equipo", "componente_n"]):
-        g = g.sort_values("inicio").drop_duplicates("id_paro")
+        g = g.sort_values("inicio").drop_duplicates("cadena", keep="last")
         nombre = g["componente"].iloc[0]
         for prev, cur in zip(g.iloc[:-1].itertuples(), g.iloc[1:].itertuples()):
             filas.append({
@@ -657,10 +741,13 @@ def crow_amsaa(tiempos, T):
 def analisis_equipos(eventos: pd.DataFrame, cierres: pd.DataFrame,
                      reloj: RelojOperacion) -> pd.DataFrame:
     ev = eventos.dropna(subset=["inicio"])
-    fallas = ev[ev["motivo_n"].isin(MOTIVOS_FALLA_EQUIPO) & ~ev["programado"]]
+    fallas = eventos_de_falla(ev) if "cadena" in ev.columns else \
+        ev[ev["motivo_n"].isin(MOTIVOS_FALLA_EQUIPO) & ~ev["programado"]]
     esperas = ev[ev["motivo_n"].isin(MOTIVOS_ESPERA)]
+    # Horas de intervención por FALLA: suma de sus eslabones (máx. entre empresas)
     interv = (cierres.drop_duplicates(["id_paro", "empresa"])
-                     .groupby("id_paro")["horas_interv"].max()) if not cierres.empty else pd.Series(dtype=float)
+                     .groupby(["cadena", "id_paro"])["horas_interv"].max()
+                     .groupby(level=0).sum()) if not cierres.empty else pd.Series(dtype=float)
     filas = []
     for (ln, eq), g in fallas.groupby(["linea", "equipo"]):
         if not str(eq).strip():
@@ -684,6 +771,7 @@ def analisis_equipos(eventos: pd.DataFrame, cierres: pd.DataFrame,
             "horas_operacion": round(T, 0),
             "MTBF_h": round(mtbf, 1),
             "MTTR_paro_h": round(mttr, 2),
+            "fallas_con_espera_refaccion": int((g.get("horas_espera", pd.Series(0, index=g.index)) > 0).sum()),
             "MTTR_mtto_h": round(h_int.mean(), 2) if len(h_int) else None,
             "fallas_con_ACR": f"{len(h_int)}/{n}",
             "horas_espera_refaccion": round(esp, 1),
@@ -780,9 +868,13 @@ def pareto_componentes(cierres: pd.DataFrame) -> pd.DataFrame:
 
 
 def auditoria(info, eventos, cierres, acrs, catalogo) -> pd.DataFrame:
-    fallas_eq = eventos[eventos["motivo_n"].isin(MOTIVOS_FALLA_EQUIPO) & ~eventos["programado"]]
+    fallas_eq = eventos_de_falla(eventos) if "cadena" in eventos.columns else \
+        eventos[eventos["motivo_n"].isin(MOTIVOS_FALLA_EQUIPO) & ~eventos["programado"]]
     ids_acr = set(_texto(acrs, "id_paro")) if acrs is not None and not acrs.empty else set()
-    con_acr = fallas_eq["id_paro"].isin(ids_acr)
+    if "ids_cadena" in fallas_eq.columns:
+        con_acr = fallas_eq["ids_cadena"].apply(lambda x: any(i.strip() in ids_acr for i in x.split(",")))
+    else:
+        con_acr = fallas_eq["id_paro"].isin(ids_acr)
     c = cierres if not cierres.empty else pd.DataFrame(
         columns=["evento", "componente_n", "desalineado", "equipo_de_catalogo", "equipo", "equipo_paro"])
     con_comp = c[c["componente_n"] != ""]
@@ -793,6 +885,10 @@ def auditoria(info, eventos, cierres, acrs, catalogo) -> pd.DataFrame:
          "Revisar: el padre se borró o el ID no coincide" if info["huerfanos"] else "OK"),
         ("Eventos sin fecha válida", info["sin_fecha"], "OK" if not info["sin_fecha"] else "Revisar TIMESTAMP"),
         ("Fallas de equipo (correctivo / instrumentación)", len(fallas_eq), ""),
+        ("  · fallas con espera de refacción (cadenas unidas)",
+         int((eventos.groupby("cadena")["es_espera"].any()
+              & eventos.groupby("cadena")["es_falla_eq"].any()).sum()) if "cadena" in eventos.columns else 0,
+         "Correctivo → Espera → Correctivo cuenta como 1 falla"),
         ("  · con cierre en ACRS", int(con_acr.sum()),
          f"{con_acr.mean():.0%} — meta ≥ 90 %" if len(fallas_eq) else ""),
         ("Cierres ACRS (filas)", len(acrs) if acrs is not None else 0, ""),
@@ -818,6 +914,7 @@ def auditoria(info, eventos, cierres, acrs, catalogo) -> pd.DataFrame:
 # ------------------------------------------------------------------------------
 def correr(paros, acrs, catalogo, min_fallas=8, razon_costo=5.0, ahorro_min=0.10) -> dict:
     eventos, info = construir_eventos(paros)
+    eventos = unir_cadenas_falla(eventos)
     reloj = RelojOperacion(eventos)
     cierres = construir_cierres(eventos, acrs, paros, catalogo)
     vidas = historial_vidas(cierres, reloj)

@@ -40,11 +40,28 @@ CSV sueltos: Auditoria, Pareto_no_programado, Pareto_programado,
 Pareto_componentes, Equipos_MTBF_MTTR, Weibull_componentes, Vidas_componentes,
 Plato_navajas_resumen, Plato_navajas_detalle, Intervenciones.
 
+## Vida en toneladas (`vida_toneladas.py`)
+Complemento del Weibull: cuántas toneladas aguantó cada pieza entre cambios y
+cuántas lleva la que está montada. Usa la hoja `Producción` del mismo libro.
+```bash
+python vida_toneladas.py --xlsx "Base de Datos Producción 2026.xlsx"
+```
+Salida: `salidas_analisis/vida_por_toneladas.xlsx` (vida por pieza, horas vs
+toneladas, plato/dado por taponamiento, navajas y taponamiento por producto).
+Turnos 1 = 05–13, 2 = 13–21, 3 = 21–05 (lleva la fecha del día en que empieza).
+Equipos de línea usan Extrusión de su línea; molinos y dosificación (compartidos)
+usan Dosificación total.
+
 ## Reglas que usa el modelo
 - **Evento** = paro con sus tramos multiturno unidos. Inicio = fecha + `HORA DE INICIO`
   (si la hora es mayor que la de captura, el paro empezó el día anterior).
 - **Horas de operación** = calendario − *unión* de paros de la línea (no se resta dos
   veces un traslape; «Línea 1 y 2» detiene ambas). Proxy hasta integrar el OEE.
+- **Una falla = una cadena**: MTTTO Correctivo → Espera de Refacción → MTTTO Correctivo
+  (montaje) cuenta como UNA falla, con su tiempo de espera aparte. Se unen si la
+  descripción menciona el ID del eslabón anterior, o si cada paro empieza cuando
+  termina el anterior (≤ 2 h pasando por una espera; ≤ 10 min entre correctivos).
+  Un paro que arranca a la mitad de otro es otra falla.
 - **Clasificación por componente** (una por cierre de ACRS, no por paro):
   Reemplazo en paro no programado → **FALLA**; Reemplazo en paro programado →
   **PREVENTIVO** (vida censurada); Reparación → aparte; Ajuste/Revisión → no afecta la vida.
