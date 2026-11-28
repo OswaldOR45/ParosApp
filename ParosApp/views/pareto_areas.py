@@ -425,11 +425,24 @@ df_raw["hora_ini_efectiva"] = ini_col.where(ini_col != "", df_raw.get("ini_nopro
 df_raw["fecha_turno"] = df_raw.apply(
     lambda r: _fecha_turno(r["fecha_ts"], r["hora_ini_efectiva"]), axis=1)
 
-df_areas = df_raw[df_raw["area_key"].notna()].copy()
-if df_areas.empty:
-    st.warning("No se encontraron registros en Molienda, Extrusión o Envasado/Empaque. "
-               "Revisa que el campo ÁREA use esos nombres.")
-    st.stop()
+# Paretos: TODAS las áreas (así las horas cuadran con Dashboard y Pareto).
+# TND: solo las áreas objetivo (Molienda, Extrusión, Envasado).
+df_raw["area_n"] = df_raw["area"].apply(_norm)
+df_raw.loc[df_raw["area_n"] == "", "area_n"] = "(SIN AREA)"
+_nombre_area = (df_raw.assign(a=df_raw["area"].where(df_raw["area"] != "", "(Sin área)"))
+                      .groupby("area_n")["a"].agg(lambda x: x.mode().iat[0]))
+_orden = [_norm(a) for a in cargar_catalogos().get("areas", [])]
+AREA_OPCIONES = {_nombre_area[k]: k for k in
+                 sorted(_nombre_area.index, key=lambda k: (_orden.index(k) if k in _orden
+                                                          else len(_orden), k))}
+TND_NOMBRES = ", ".join(v["label"] for v in AREAS_OBJETIVO.values())
+
+
+def filtrar_area(d: pd.DataFrame, area: str) -> pd.DataFrame:
+    return d if area == "Todas" else d[d["area_n"] == AREA_OPCIONES[area]]
+
+
+df_areas = df_raw[df_raw["area_key"].notna()].copy()     # solo para el TND
 
 tab_sup, tab_mtto = st.tabs(["👷 Supervisores", "🔧 Mantenimiento"])
 
@@ -437,14 +450,14 @@ tab_sup, tab_mtto = st.tabs(["👷 Supervisores", "🔧 Mantenimiento"])
 # PESTAÑA SUPERVISORES
 # ===========================================================================
 with tab_sup:
-    st.caption("Pareto de motivos no programados por área, línea y grupo, con el "
-               "TND del mismo periodo.")
+    st.caption("Pareto de motivos no programados por área, línea y grupo (todas las "
+               f"áreas), con el TND del mismo periodo ({TND_NOMBRES}).")
 
-    ini_s, fin_s, etq_s = selector_periodo(df_areas["fecha_ts"], key="sup",
+    ini_s, fin_s, etq_s = selector_periodo(df_raw["fecha_ts"], key="sup",
                                            default="Este mes")
     f1, f2, f3 = st.columns(3)
     with f1:
-        area_sel = st.selectbox("Área", ["Todas"] + list(LABEL_TO_KEY), key="sup_area")
+        area_sel = st.selectbox("Área", ["Todas"] + list(AREA_OPCIONES), key="sup_area")
     with f2:
         linea_sel = st.segmented_control("Línea", ["Todas"] + LINEAS,
                                          default="Todas", key="sup_linea") or "Todas"
@@ -454,9 +467,7 @@ with tab_sup:
     vista = st.segmented_control("Vista", ["Normal", "Comparar líneas", "Comparar grupos"],
                                  default="Normal", key="sup_vista") or "Normal"
 
-    d_sup = filtrar_fechas(df_areas, "fecha_ts", ini_s, fin_s)
-    if area_sel != "Todas":
-        d_sup = d_sup[d_sup["area_key"] == LABEL_TO_KEY[area_sel]]
+    d_sup = filtrar_area(filtrar_fechas(df_raw, "fecha_ts", ini_s, fin_s), area_sel)
     if vista != "Comparar líneas":
         d_sup = filtrar_linea(d_sup, linea_sel)
     if vista != "Comparar grupos":
@@ -529,7 +540,14 @@ with tab_sup:
                   & (base["tipo"] == settings.PROGRAMADO)]
     grupos_tnd = GRUPOS if (grupo_sel == "Todos" or vista == "Comparar grupos") else [grupo_sel]
     lineas_tnd = LINEAS if (linea_sel == "Todas" or vista == "Comparar líneas") else [linea_sel]
-    areas_tnd = [LABEL_TO_KEY[area_sel]] if area_sel != "Todas" else list(AREAS_OBJETIVO)
+    if area_sel == "Todas":
+        areas_tnd = list(AREAS_OBJETIVO)
+    else:
+        ak = _area_key(area_sel)
+        areas_tnd = [ak] if ak else []
+        if not ak:
+            st.info(f"El TND se calcula solo para {TND_NOMBRES}. "
+                    f"Elige una de esas áreas o «Todas» para verlo.")
 
     if (fin_s - ini_s).days > 62:
         st.info("Periodo largo: el mapa de calor puede verse comprimido. "
@@ -550,18 +568,16 @@ with tab_mtto:
                "Los tramos de paros multi-turno se suman a su padre (tiempo total "
                "del evento). Un paro «AMBOS» cuenta para RSI y para STEO.")
 
-    ini_m, fin_m, etq_m = selector_periodo(df_areas["fecha_ts"], key="mtto",
+    ini_m, fin_m, etq_m = selector_periodo(df_raw["fecha_ts"], key="mtto",
                                            default="Este mes")
     m1, m2 = st.columns(2)
     with m1:
-        area_m = st.selectbox("Área", ["Todas"] + list(LABEL_TO_KEY), key="mtto_area")
+        area_m = st.selectbox("Área", ["Todas"] + list(AREA_OPCIONES), key="mtto_area")
     with m2:
         empresa = st.segmented_control("Empresa", ["Todas", "RSI", "STEO", "Comparar"],
                                        default="Todas", key="mtto_emp") or "Todas"
 
-    d_m = filtrar_fechas(df_areas, "fecha_ts", ini_m, fin_m).copy()
-    if area_m != "Todas":
-        d_m = d_m[d_m["area_key"] == LABEL_TO_KEY[area_m]]
+    d_m = filtrar_area(filtrar_fechas(df_raw, "fecha_ts", ini_m, fin_m), area_m).copy()
     d_m["apoyo"] = d_m.get("necesita_acr", "").fillna("").astype(str).str.strip().str.upper()
     d_m = d_m[d_m["apoyo"].isin({"RSI", "STEO", "AMBOS"})]
 
