@@ -4,6 +4,8 @@ VISTA 5 — DASHBOARD DE MANTENIMIENTO
 Responde 4 preguntas, una por pestaña:
   Resumen       ¿Cuánto tiempo estuvo parada la línea por fallas y cuánto de eso
                 fue reparación vs. espera?
+  MTBF / MTTR   ¿Cada cuántas horas de operación falla el equipo que atiende
+                cada empresa, y cuánto tarda en repararlo?
   Componentes   ¿Qué piezas intervenimos más y qué hicimos con ellas?
   Empresas      ¿Cómo va RSI vs STEO? (solo ADMIN)
   Revisar       ¿Qué falta cerrar y qué paros tienen tiempos raros?
@@ -22,8 +24,10 @@ import streamlit as st
 from data.sheets import leer_paros, leer_acrs
 from utils.auth import requiere_empresa
 from utils.filtros import COLOR_EMPRESA, LINEAS, filtrar_fechas, filtrar_linea, selector_periodo
-from utils.mtto import (COLOR_ESPERA, COLOR_REPARACION, COLOR_TIPO, a_num, eventos, fmt_h,
-                        horas_col, horas_intervencion, pendientes, separar_componentes)
+from utils.mtto import (COLOR_ESPERA, COLOR_REPARACION, COLOR_TIPO, MOTIVOS_FALLA, _norm,
+                        a_num, eventos, fallas_de_empresa, fmt_h, horas_col,
+                        horas_intervencion, horas_operacion, intervalos_paro, mtbf_mttr,
+                        pendientes, separar_componentes)
 
 EMPRESA = requiere_empresa("Dashboard de Mantenimiento")
 st.title("Dashboard de Mantenimiento")
@@ -87,11 +91,17 @@ k4.metric("Espera sin reparar", f"{t_esp / t_paro:.0%}" if t_paro else "—",
           f"{t_esp:.0f} h de {t_paro:.0f} h de paro" if t_paro else None, delta_color="off",
           help="Parte del paro en que nadie estaba reparando.")
 
-if cer.empty and pend.empty:
+# --- MTBF / MTTR por empresa (mismos filtros de periodo y línea) -----------
+EMPRESAS_VISTA = ["RSI", "STEO"] if emp_sel == "Todas" else [emp_sel]
+horas_op = horas_operacion(intervalos_paro(df), linea, ini, fin)
+fallas_emp = {e: fallas_de_empresa(ev_f, acrs, e) for e in EMPRESAS_VISTA}
+fallas_periodo = ev_f[ev_f["motivo"].map(_norm).isin(MOTIVOS_FALLA)]
+
+if cer.empty and pend.empty and all(f.empty for f in fallas_emp.values()):
     st.info("No hay paros de mantenimiento en este periodo.")
     st.stop()
 
-tabs = ["Resumen", "Componentes"] + (["Empresas"] if emp_sel == "Todas" else []) + ["Revisar"]
+tabs = ["Resumen", "MTBF / MTTR", "Componentes"] + (["Empresas"] if emp_sel == "Todas" else []) + ["Revisar"]
 tab = dict(zip(tabs, st.tabs(tabs)))
 
 
@@ -134,6 +144,75 @@ with tab["Resumen"]:
                                     horizontal=False, titulo="Por semana (inicio de semana)")
             fig2.update_layout(yaxis_title="Horas", height=330)
             st.plotly_chart(fig2, width="stretch", key="mdash_sem")
+
+# --- MTBF / MTTR -------------------------------------------------------------
+def _h(v, dec=1):
+    return "—" if v is None else f"{v:,.{dec}f} h"
+
+
+with tab["MTBF / MTTR"]:
+    st.caption(f"{horas_op:,.0f} h de operación de "
+               f"{linea if linea != 'Todas' else 'Línea 1 + Línea 2'} en el periodo "
+               "(calendario menos todos los paros).")
+    cols = st.columns(len(EMPRESAS_VISTA))
+    for col, e in zip(cols, EMPRESAS_VISTA):
+        r = mtbf_mttr(fallas_emp[e], horas_op)
+        with col.container(border=True):
+            st.markdown(f"<span style='color:{COLOR_EMPRESA[e]};font-size:1.3rem'>■</span> "
+                        f"**{e}**", unsafe_allow_html=True)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("MTBF", _h(r["mtbf"]),
+                      help="Horas de operación ÷ fallas que atendió la empresa. "
+                           "Más alto = el equipo falla menos seguido.")
+            m2.metric("MTTR", f"{fmt_h(r['mttr'])} h" if r["mttr"] is not None else "—",
+                      help="Tiempo medio de intervención de la empresa por falla "
+                           "(DUR_INT de sus cierres). Más bajo = repara más rápido.")
+            m3.metric("Fallas", r["fallas"],
+                      f"{r['con_cierre']} con cierre" if r["fallas"] else None,
+                      delta_color="off")
+            if r["disp"] is not None:
+                st.caption(f"Disponibilidad inherente: {r['disp']:.1%} · "
+                           "MTBF ÷ (MTBF + MTTR)")
+            elif r["fallas"] and r["mttr"] is None:
+                st.caption("Sin cierres en el periodo: no se puede calcular el MTTR.")
+
+    filas = []
+    for e in EMPRESAS_VISTA:
+        f = fallas_emp[e].assign(equipo=lambda d: d["equipo"].replace("", "Sin dato"))
+        for eq, g in f.groupby("equipo"):
+            r = mtbf_mttr(g, horas_op)
+            filas.append({"Empresa": e, "Equipo": eq, "Fallas": r["fallas"],
+                          "MTBF (h)": round(r["mtbf"], 1) if r["mtbf"] else None,
+                          "MTTR (h)": round(r["mttr"], 2) if r["mttr"] is not None else None,
+                          "Con cierre": f"{r['con_cierre']}/{r['fallas']}"})
+    if filas:
+        st.markdown("**Por equipo**")
+        tabla = pd.DataFrame(filas).sort_values(["Empresa", "Fallas"], ascending=[True, False])
+        st.dataframe(tabla if emp_sel == "Todas" else tabla.drop(columns="Empresa"),
+                     hide_index=True, width="stretch",
+                     column_config={"MTBF (h)": st.column_config.NumberColumn(format="%.1f"),
+                                    "MTTR (h)": st.column_config.NumberColumn(format="%.2f")})
+    else:
+        st.info("Sin fallas de equipo atendidas por mantenimiento en este periodo.")
+
+    asignadas = set().union(*[set(f["id_paro"]) for f in fallas_emp.values()]) if fallas_emp else set()
+    sin_emp = fallas_periodo[~fallas_periodo["id_paro"].isin(asignadas)
+                             & ~fallas_periodo["apoyo"].isin(["RSI", "STEO", "AMBOS"])]
+    if len(sin_emp) and emp_sel == "Todas":
+        st.caption(f"{len(sin_emp)} falla(s) de equipo del periodo no pidieron apoyo a "
+                   "mantenimiento (¿Necesita ACR? = NO) y no entran en ninguna empresa.")
+    with st.expander("¿Cómo se calcula?"):
+        st.markdown(
+            "- **Falla**: paro con motivo *MTTTO Correctivo* o *Instrumentación* en el que se "
+            "pidió apoyo a la empresa (o a AMBOS), o que la empresa cerró.\n"
+            "- **Horas de operación**: horas del periodo menos el tiempo en que la línea "
+            "estuvo parada por cualquier motivo. Con «Todas» se suman las dos líneas; un "
+            "paro de «Línea 1 y 2» detiene ambas.\n"
+            "- **MTBF** = horas de operación ÷ fallas.\n"
+            "- **MTTR** = promedio de horas de intervención de la empresa (sus cierres). "
+            "Las fallas aún sin cerrar no entran en el MTTR.\n"
+            "- Todo responde a los filtros de periodo, línea y empresa. En periodos cortos "
+            "(Hoy, 7 días) con pocas fallas, el MTBF varía mucho: úsalo como referencia.")
 
 # --- 2. Componentes -----------------------------------------------------------
 with tab["Componentes"]:

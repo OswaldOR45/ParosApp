@@ -7,7 +7,9 @@ de cada evento y el tiempo de intervención salgan IGUAL en las dos pantallas.
 import numpy as np
 import pandas as pd
 
-from utils.tiempo import hhmm_a_horas, hoy_mx
+from datetime import datetime, time, timedelta
+
+from utils.tiempo import ahora_mx, hhmm_a_horas, hoy_mx
 
 LEGACY = {"SI", "SÍ"}
 TIPO_REVISION = "Revisión / Diagnóstico"
@@ -191,3 +193,103 @@ def separar_componentes(comp: str, tipo: str) -> list[tuple[str, str]]:
         pares = (list(zip(cs, ts2)) if len(ts2) == len(cs)
                  else [(c, ts[0]) for c in cs]) + extra
     return [("" if c in ("", SIN_COMPONENTE) else c, t or "Sin tipo") for c, t in pares]
+
+
+# ---------------------------------------------------------------------------
+# MTBF / MTTR por empresa
+# ---------------------------------------------------------------------------
+MOTIVOS_FALLA = {"MTTTO CORRECTIVO", "INSTRUMENTACION"}
+LINEAS_PLANTA = ("Línea 1", "Línea 2")
+LINEA_AMBAS = "Línea 1 y 2"
+
+
+def _norm(t) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
+    return " ".join(s.upper().split())
+
+
+def intervalos_paro(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Un intervalo [inicio, fin) por TRAMO capturado (padres e hijos), con su línea.
+    inicio = fecha del TIMESTAMP + hora de inicio; si esa hora es mayor que la de
+    captura, el tramo empezó el día anterior. fin = inicio + duración del tramo.
+    """
+    if df.empty:
+        return pd.DataFrame(columns=["linea", "inicio", "fin"])
+    ts = a_fecha(_txt(df, "timestamp"))
+    ini_txt = _txt(df, "ini_noprog").where(_txt(df, "ini_noprog") != "", _txt(df, "ini_prog"))
+    horas = (horas_col(df, "dur_prog") + horas_col(df, "dur_noprog")).to_numpy()
+    filas = []
+    for t, hhmm, h, ln in zip(ts, ini_txt, horas, _txt(df, "linea")):
+        m = _min(hhmm)
+        if pd.isna(t) or m is None or h <= 0:
+            continue
+        ini = t.normalize() + timedelta(minutes=m)
+        if ini > t + timedelta(minutes=30):
+            ini -= timedelta(days=1)
+        filas.append((ln, ini, ini + timedelta(hours=float(h))))
+    return pd.DataFrame(filas, columns=["linea", "inicio", "fin"])
+
+
+def horas_operacion(intervalos: pd.DataFrame, linea: str, ini, fin) -> float:
+    """
+    Horas en que la(s) línea(s) estuvieron corriendo entre las fechas ini y fin
+    (ambas inclusivas): calendario − UNIÓN de sus paros (cualquier motivo).
+    «Todas» = Línea 1 + Línea 2. Un paro «Línea 1 y 2» detiene ambas.
+    """
+    a = pd.Timestamp(datetime.combine(ini, time.min))
+    b = pd.Timestamp(datetime.combine(fin, time.min)) + pd.Timedelta(days=1)
+    b = min(b, pd.Timestamp(ahora_mx().replace(tzinfo=None)))
+    if b <= a:
+        return 0.0
+    lineas = list(LINEAS_PLANTA) if linea not in LINEAS_PLANTA else [linea]
+    total = 0.0
+    for ln in lineas:
+        sel = intervalos[intervalos["linea"].isin([ln, LINEA_AMBAS])]
+        tramos = sorted((max(x, a), min(y, b)) for x, y in zip(sel["inicio"], sel["fin"])
+                        if y > a and x < b)
+        parado, cur = 0.0, None
+        for x, y in tramos:
+            if cur and x <= cur[1]:
+                cur = (cur[0], max(cur[1], y))
+            else:
+                if cur:
+                    parado += (cur[1] - cur[0]).total_seconds()
+                cur = (x, y)
+        if cur:
+            parado += (cur[1] - cur[0]).total_seconds()
+        total += max((b - a).total_seconds() - parado, 0.0) / 3600
+    return total
+
+
+def fallas_de_empresa(ev: pd.DataFrame, acrs: pd.DataFrame, empresa: str) -> pd.DataFrame:
+    """
+    Fallas de equipo (MTTTO Correctivo / Instrumentación, una por paro) que le
+    tocan a `empresa`: se le pidió apoyo (empresa o AMBOS) o la cerró en ACRS.
+    Agrega h_int = horas de intervención de ESA empresa (su DUR_INT), NaN si
+    aún no la cierra.
+    """
+    if ev.empty:
+        return ev.assign(h_int=pd.Series(dtype="float64"))
+    f = ev[ev["motivo"].map(_norm).isin(MOTIVOS_FALLA)].copy()
+    a = acrs[acrs["empresa"] == empresa] if not acrs.empty else acrs
+    h = (a.groupby("id_paro")["h_int"].sum() if not a.empty
+         else pd.Series(dtype="float64"))
+    pedida = f["apoyo"].isin([empresa, "AMBOS"])
+    cerrada = f["id_paro"].isin(h.index)
+    f = f[pedida | cerrada].copy()
+    f["h_int"] = a_num(f["id_paro"].map(h))
+    return f
+
+
+def mtbf_mttr(fallas: pd.DataFrame, horas_op: float) -> dict:
+    n = len(fallas)
+    con_cierre = fallas["h_int"].dropna()
+    con_cierre = con_cierre[con_cierre > 0]
+    mtbf = horas_op / n if n else None
+    mttr = float(con_cierre.mean()) if len(con_cierre) else None
+    disp = mtbf / (mtbf + mttr) if mtbf and mttr is not None else None
+    return {"fallas": n, "con_cierre": len(con_cierre), "horas_op": horas_op,
+            "mtbf": mtbf, "mttr": mttr, "disp": disp}
+
