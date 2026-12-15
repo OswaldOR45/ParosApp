@@ -101,7 +101,7 @@ if not paros_en_curso.empty:
         st.warning("⚠️ Hay paros activos del turno anterior. Revísalos antes de "
                    "registrar uno nuevo.", icon="🔄")
     with col_btn:
-        if st.button("🔄 Actualizar", key="btn_refresh_ec", use_container_width=True,
+        if st.button("🔄 Actualizar", key="btn_refresh_ec", width="stretch",
                      help="Fuerza la recarga desde Google Sheets"):
             leer_paros_en_curso.clear()
             leer_hijos_de_paro.clear()
@@ -112,7 +112,7 @@ if not paros_en_curso.empty:
     cols_vista = [c for c in ["id_paro", "turno", "linea", "area", "equipo",
                               "motivo", "ini_noprog", "ini_prog"]
                   if c in paros_en_curso.columns]
-    st.dataframe(paros_en_curso[cols_vista], use_container_width=True, hide_index=True)
+    st.dataframe(paros_en_curso[cols_vista], width="stretch", hide_index=True)
 
     paro_sel = st.selectbox("Selecciona el paro a gestionar",
                             paros_en_curso["id_paro"].tolist(),
@@ -150,7 +150,7 @@ if not paros_en_curso.empty:
             "Fin": str(tr.get(f"fin_{suf}") or "⏳ en curso"),
             "Duración": str(tr.get(f"dur_{suf}") or "—"),
             "Notas": str(tr.get("descripcion", "") or ""),
-        } for tr in todos_tramos]), use_container_width=True, hide_index=True)
+        } for tr in todos_tramos]), width="stretch", hide_index=True)
 
     if ini_tramo is None:
         st.error("No pude leer la hora del último tramo de este paro. "
@@ -230,7 +230,7 @@ if not paros_en_curso.empty:
                         st.error("La hora de fin debe ser distinta a la de inicio "
                                  f"del tramo ({ini_calc:%H:%M}).")
                     elif st.button("Cerrar paro", type="primary",
-                                   use_container_width=True, key="btn_cerrar_ec"):
+                                   width="stretch", key="btn_cerrar_ec"):
                         try:
                             hf = hora_fin_ec.strftime("%H:%M")
                             if tramo_abierto:
@@ -264,7 +264,7 @@ if not paros_en_curso.empty:
                     st.metric("Duración de este tramo", f"{dur_ec} h")
 
                     if st.button("Registrar tramo y continuar", type="primary",
-                                 use_container_width=True, key="btn_continuar_ec"):
+                                 width="stretch", key="btn_continuar_ec"):
                         if not grupo_ec:
                             st.error("Selecciona tu grupo antes de continuar.")
                         else:
@@ -387,7 +387,7 @@ descripcion = st.text_area("Descripción", key=f"desc_{v}", height=80,
 
 st.divider()
 
-if st.button("Guardar Paro", type="primary", use_container_width=True):
+if st.button("Guardar Paro", type="primary", width="stretch"):
     errores = []
     if not turno:        errores.append("Selecciona el **turno**.")
     if not linea:        errores.append("Selecciona la **línea**.")

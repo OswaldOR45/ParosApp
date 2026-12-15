@@ -18,8 +18,8 @@ import streamlit as st
 from data.sheets import (leer_paros, leer_acrs, guardar_acr, cargar_catalogos,
                          leer_componentes, agregar_componente, leer_hijos_de_paro)
 from utils.auth import requiere_empresa, verificar_password
-from utils.mtto import (AYUDA_TIPOS, SIN_COMPONENTE, TIPO_REVISION, eventos, fmt_h,
-                        pendientes)
+from utils.mtto import (AYUDA_TIPOS, SIN_COMPONENTE, TIPO_REVISION, es_multiequipo,
+                        eventos, fmt_h, pendientes)
 from utils.tiempo import duracion_hhmm, total_minutos, ahora_mx
 
 EMPRESA = requiere_empresa()
@@ -126,24 +126,52 @@ else:
 st.subheader("2 · ¿Qué se hizo?")
 cat = cargar_catalogos()
 equipos = list(dict.fromkeys(([equipo_paro] if equipo_paro else []) + cat["equipos"]))
-equipo_comp = st.selectbox(
-    "¿En qué equipo está la pieza?", equipos, key=f"eqc_{paro_id}",
-    help="Por defecto, el equipo que capturó producción. Cámbialo si la pieza "
-         "pertenece a otro equipo (p. ej. producción puso Extrusor pero se cambiaron "
-         "sellos del Secador).")
-componentes_eq = leer_componentes(equipo_comp) if equipo_comp else []
 
 OPCION_NUEVO = "➕ Agregar componente nuevo…"
 k_n = f"n_comps_{paro_id}"
 st.session_state.setdefault(k_n, 1)
+_campos = ("eq_sel", "comp_sel", "tipo_sel", "comp_nuevo")
+
+
+def _limpiar_pieza(i: int):
+    """Al cambiar el equipo de un renglón, la pieza elegida ya no aplica."""
+    st.session_state.pop(f"comp_sel_{paro_id}_{i}", None)
+    st.session_state.pop(f"comp_nuevo_{paro_id}_{i}", None)
+
+
+def _limpiar_todas():
+    for j in range(st.session_state[k_n]):
+        _limpiar_pieza(j)
+
+
+# Paro general / de planta / de ambas líneas: en un preventivo general se tocan
+# piezas de varias máquinas, así que cada renglón lleva su propio equipo.
+multi_auto = es_multiequipo(equipo_paro, p["area"], p["linea"])
+multi = st.toggle(
+    "Las piezas son de varios equipos / áreas", value=multi_auto,
+    key=f"multi_{paro_id}", on_change=_limpiar_todas,
+    help="Actívalo si en este paro se intervinieron piezas de distintas máquinas "
+         "(p. ej. en un preventivo general se cambió un rodamiento del Extrusor y "
+         "una banda del Secador). Cada renglón pedirá su equipo.")
+if multi_auto and multi:
+    st.caption(f"Paro **{equipo_paro or p['area'] or 'general'}**: indica en cada "
+               "renglón en qué equipo o área está la pieza.")
+
+equipo_comp = None
+if not multi:
+    equipo_comp = st.selectbox(
+        "¿En qué equipo está la pieza?", equipos, key=f"eqc_{paro_id}",
+        on_change=_limpiar_todas,
+        help="Por defecto, el equipo que capturó producción. Cámbialo si la pieza "
+             "pertenece a otro equipo (p. ej. producción puso Extrusor pero se cambiaron "
+             "sellos del Secador).")
+    componentes_eq = leer_componentes(equipo_comp) if equipo_comp else []
 
 with st.popover("¿Qué tipo de intervención elijo?"):
     for t, d in AYUDA_TIPOS.items():
         st.markdown(f"**{t}**: {d}.")
     st.caption("Esto alimenta el cálculo de vida útil de cada pieza: un "
                "Reemplazo reinicia su reloj; una Reparación o un Ajuste no.")
-
-_campos = ("comp_sel", "tipo_sel", "comp_nuevo")
 
 
 def _agregar_fila():
@@ -164,10 +192,20 @@ def _quitar_fila(i: int):
 
 componentes_data = []
 for i in range(st.session_state[k_n]):
-    ca, cb, cc = st.columns([3, 2, 0.6], vertical_alignment="bottom")
+    if multi:
+        ce, ca, cb, cc = st.columns([2, 3, 2, 0.6], vertical_alignment="bottom")
+        eq_row = ce.selectbox(
+            f"Equipo / área {i + 1}", equipos, index=None, placeholder="¿Dónde está?",
+            key=f"eq_sel_{paro_id}_{i}", on_change=_limpiar_pieza, args=(i,))
+        opciones = (leer_componentes(eq_row) + [OPCION_NUEVO]) if eq_row else []
+    else:
+        ca, cb, cc = st.columns([3, 2, 0.6], vertical_alignment="bottom")
+        eq_row = equipo_comp
+        opciones = componentes_eq + [OPCION_NUEVO]
     comp_sel = ca.selectbox(
-        f"Componente {i + 1}", componentes_eq + [OPCION_NUEVO], index=None,
-        placeholder="Busca o elige la pieza…", key=f"comp_sel_{paro_id}_{i}")
+        f"Componente {i + 1}", opciones, index=None,
+        placeholder=("Busca o elige la pieza…" if eq_row else "Primero elige el equipo"),
+        disabled=not eq_row, key=f"comp_sel_{paro_id}_{i}")
     tipo_sel = cb.selectbox(
         f"Tipo {i + 1}", cat["tipos_intervencion"], index=None,
         placeholder="Tipo…", key=f"tipo_sel_{paro_id}_{i}")
@@ -177,10 +215,10 @@ for i in range(st.session_state[k_n]):
     comp_nuevo = ""
     if comp_sel == OPCION_NUEVO:
         comp_nuevo = st.text_input(
-            f"Nombre del componente nuevo {i + 1} *",
+            f"Nombre del componente nuevo {i + 1} * (se agrega a {eq_row})",
             placeholder="Una pieza por nombre. Ej.: Rodamiento lado motor del extrusor",
             key=f"comp_nuevo_{paro_id}_{i}")
-    componentes_data.append((comp_sel, comp_nuevo, tipo_sel))
+    componentes_data.append((eq_row, comp_sel, comp_nuevo, tipo_sel))
 
 st.button("➕ Otro componente", key=f"add_comp_{paro_id}", on_click=_agregar_fila)
 
@@ -220,15 +258,17 @@ with st.form(f"cerrar_{paro_id}"):
 if enviar:
     errores = []
     comps_validos = []
-    for i, (comp_sel, comp_nuevo, tipo_sel) in enumerate(componentes_data, 1):
+    for i, (eq_row, comp_sel, comp_nuevo, tipo_sel) in enumerate(componentes_data, 1):
         if not tipo_sel:
             errores.append(f"Componente {i}: elige el tipo de intervención.")
+        elif tipo_sel != TIPO_REVISION and not eq_row:
+            errores.append(f"Componente {i}: elige en qué equipo o área está la pieza.")
         elif tipo_sel != TIPO_REVISION and comp_sel is None:
             errores.append(f"Componente {i}: «{tipo_sel}» requiere indicar la pieza.")
         elif comp_sel == OPCION_NUEVO and not comp_nuevo.strip():
             errores.append(f"Componente {i}: escribe el nombre de la pieza nueva.")
         else:
-            comps_validos.append((comp_sel, comp_nuevo, tipo_sel))
+            comps_validos.append((eq_row, comp_sel, comp_nuevo, tipo_sel))
     if not causa_r.strip():
         errores.append("La causa raíz es obligatoria.")
     if not hora_ini_int or not hora_fin_int:
@@ -247,11 +287,11 @@ if enviar:
             st.error(e)
         st.stop()
 
-    comps, tipos = [], []
-    for comp_sel, comp_nuevo, tipo_sel in comps_validos:
+    comps, tipos, eqs = [], [], []
+    for eq_row, comp_sel, comp_nuevo, tipo_sel in comps_validos:
         if comp_sel == OPCION_NUEVO:
             try:
-                comp_final, era_nuevo = agregar_componente(equipo_comp, comp_nuevo)
+                comp_final, era_nuevo = agregar_componente(eq_row, comp_nuevo)
             except Exception as e:
                 st.error(f"No pude agregar el componente: {e}")
                 st.stop()
@@ -263,6 +303,9 @@ if enviar:
         # sin pieza se guarda como «—» para no desfasar las listas.
         comps.append(comp_final or SIN_COMPONENTE)
         tipos.append(tipo_sel)
+        # Equipo de cada pieza, alineado con COMPONENTE (una revisión sin pieza
+        # conserva el equipo si se indicó, para saber qué se revisó).
+        eqs.append(eq_row or SIN_COMPONENTE)
 
     registro = {
         "id_paro": paro_id,
@@ -270,6 +313,7 @@ if enviar:
         "causa_raiz": causa_r.strip(),
         "componente": " | ".join(comps),
         "tipo_intervencion": " | ".join(tipos),
+        "equipo_componente": " | ".join(eqs),
         "accion": accion.strip(),
         "refaccion": refaccion.strip(),
         "ini_int": hora_ini_int.strftime("%H:%M"),
@@ -299,11 +343,13 @@ if not acrs.empty and "id_paro" in acrs.columns:
         ult = ult[ult["empresa"].astype(str).str.upper() == EMPRESA]
     if not ult.empty:
         with st.expander("Mis últimos 10 cierres"):
-            cols = [c for c in ["timestamp", "id_paro", "empresa", "componente",
-                                "tipo_intervencion", "dur_int", "causa_raiz"] if c in ult.columns]
+            cols = [c for c in ["timestamp", "id_paro", "empresa", "equipo_componente",
+                                "componente", "tipo_intervencion", "dur_int", "causa_raiz"]
+                    if c in ult.columns]
             st.dataframe(ult[cols].tail(10).iloc[::-1], hide_index=True,
                          width="stretch",
                          column_config={"timestamp": "Cerrado", "id_paro": "ID",
-                                        "empresa": "Empresa", "componente": "Componente",
+                                        "empresa": "Empresa", "equipo_componente": "Equipo de la pieza",
+                                        "componente": "Componente",
                                         "tipo_intervencion": "Tipo", "dur_int": "Duración",
                                         "causa_raiz": "Causa raíz"})

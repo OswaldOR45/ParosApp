@@ -355,7 +355,20 @@ FIELD_TO_HEADER_ACR = {
     "dur_int":             "DUR_INT",
     "firma_produccion":    "FIRMA_PRODUCCION",
     "timestamp":           "TIMESTAMP",
+    # Equipo/área de cada pieza, alineado posición a posición con COMPONENTE
+    # ("Extrusor | Secador | —"). Columna opcional: si no existe en la hoja,
+    # guardar_acr() la crea al final.
+    "equipo_componente":   "EQUIPO_COMPONENTE",
 }
+# Columnas de ACRS que la app agrega sola si faltan (no truena el guardado).
+ACR_COLUMNAS_OPCIONALES = {"equipo_componente"}
+
+# Paros en los que mantenimiento suele tocar piezas de VARIOS equipos
+# (preventivo general, paro de planta): el cierre pide el equipo de cada pieza.
+# Se comparan normalizados (sin acentos, mayúsculas).
+EQUIPOS_MULTI = {"GENERAL", "PLANTA"}
+AREAS_MULTI = {"GENERAL", "PLANTA"}
+LINEAS_MULTI = {"LINEA 1 Y 2"}
 # ---------------------------------------------------------------------------
 # ROL DE TURNOS (excepciones para el TND)
 # Por defecto cada grupo trabaja 1 turno de 8 h al día. En esta hoja SOLO se

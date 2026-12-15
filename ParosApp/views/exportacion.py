@@ -19,7 +19,7 @@ df["fecha"] = pd.to_datetime(df.get("timestamp"), errors="coerce")
 # con las columnas de mantenimiento vacías (NaN).
 acrs = leer_acrs()
 if not acrs.empty and "id_paro" in acrs.columns:
-    cols_acr = [c for c in ["id_paro", "empresa", "causa_raiz", "componente",
+    cols_acr = [c for c in ["id_paro", "empresa", "causa_raiz", "equipo_componente", "componente",
                             "tipo_intervencion", "accion", "refaccion",
                             "ini_int", "fin_int", "dur_int", "orden_trabajo",
                             "firma_produccion"]
@@ -46,8 +46,8 @@ if equipo != "Todos":
     f = f[f["equipo"] == equipo]
 
 st.write(f"**{len(f)}** registros en el filtro.")
-st.dataframe(f, use_container_width=True, hide_index=True)
+st.dataframe(f, width="stretch", hide_index=True)
 
 st.download_button("Descargar CSV", data=f.to_csv(index=False).encode("utf-8"),
                    file_name=f"paros_{equipo}_{desde}_{hasta}.csv".replace(" ", "_"),
-                   mime="text/csv", type="primary", use_container_width=True)
+                   mime="text/csv", type="primary", width="stretch")

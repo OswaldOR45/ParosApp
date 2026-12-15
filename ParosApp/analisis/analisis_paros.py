@@ -73,7 +73,7 @@ ACR_HEADER_TO_FIELD = {
     "TIPO_INTERVENCION": "tipo_intervencion", "ACCION": "accion",
     "REFACCION": "refaccion", "INI_INT": "ini_int", "FIN_INT": "fin_int",
     "DUR_INT": "dur_int", "FIRMA_PRODUCCION": "firma_produccion",
-    "TIMESTAMP": "timestamp_acr",
+    "TIMESTAMP": "timestamp_acr", "EQUIPO_COMPONENTE": "equipo_componente",
 }
 
 # Motivos que cuentan como FALLA DEL EQUIPO (sistema reparable).
@@ -489,7 +489,8 @@ def construir_cierres(eventos: pd.DataFrame, acrs: pd.DataFrame,
     fuentes = []
     if acrs is not None and not acrs.empty and "id_paro" in acrs.columns:
         a = acrs.copy()
-        for c in ("empresa", "componente", "tipo_intervencion", "causa_raiz", "dur_int"):
+        for c in ("empresa", "componente", "tipo_intervencion", "causa_raiz", "dur_int",
+                  "equipo_componente"):
             a[c] = _texto(a, c)
         a["id_paro"] = _texto(a, "id_paro")
         fuentes.append(a)
@@ -523,7 +524,13 @@ def construir_cierres(eventos: pd.DataFrame, acrs: pd.DataFrame,
             if isinstance(e, pd.DataFrame):
                 e = e.iloc[0]
             pares, desal = emparejar(r["componente"], r["tipo_intervencion"])
-            for comp, tipo in pares:
+            # Equipo capturado por mantenimiento para cada pieza (desde dic 2026,
+            # alineado con COMPONENTE). Si no viene o no cuadra, se usa el catálogo.
+            eq_cap = [x.strip() for x in str(r.get("equipo_componente", "")).split("|")]
+            eq_cap = ["" if _norm(x) in SIN_COMPONENTE else x for x in eq_cap]
+            if desal or len(eq_cap) != len(pares):
+                eq_cap = [""] * len(pares)
+            for (comp, tipo), eq_pieza in zip(pares, eq_cap):
                 clase = _clase_tipo(_norm(tipo))
                 if clase == "REEMPLAZO":
                     evento = "PREVENTIVO" if e["programado"] else "FALLA"
@@ -536,13 +543,15 @@ def construir_cierres(eventos: pd.DataFrame, acrs: pd.DataFrame,
                 else:
                     evento = "SIN EFECTO EN VIDA"
                 eq_cat = equipo_de_componente(catalogo, comp, e["equipo"]) if comp else ""
+                eq_fin = (eq_pieza or eq_cat) if comp else ""
                 filas.append({
                     "id_paro": pid, "cadena": e["cadena"], "empresa": r["empresa"],
                     "inicio": e["inicio"], "fin": e["fin"],
                     "linea": e["linea"], "linea_n": e["linea_n"],
                     "equipo_paro": e["equipo"],
-                    "equipo": eq_cat or e["equipo"],
+                    "equipo": eq_fin or e["equipo"],
                     "equipo_de_catalogo": bool(eq_cat),
+                    "equipo_capturado": bool(comp and eq_pieza),
                     "componente": comp, "componente_n": _norm(comp),
                     "tipo_intervencion": tipo, "evento": evento,
                     "motivo": e["motivo"], "programado": bool(e["programado"]),

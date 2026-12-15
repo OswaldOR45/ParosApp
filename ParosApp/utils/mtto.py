@@ -4,10 +4,15 @@ Lógica compartida por «Mantenimiento» (completar paros) y «Dashboard Mtto».
 Tenerla en un solo lugar garantiza que el número de pendientes, la duración
 de cada evento y el tiempo de intervención salgan IGUAL en las dos pantallas.
 """
+import re
+import unicodedata
+
 import numpy as np
 import pandas as pd
 
 from datetime import datetime, time, timedelta
+
+from config import settings
 
 from utils.tiempo import ahora_mx, hhmm_a_horas, hoy_mx
 
@@ -27,6 +32,29 @@ COLOR_REPARACION = "#2a78d6"
 COLOR_ESPERA = "#eda100"
 COLOR_TIPO = {"Reemplazo": "#6250d6", "Reparación": "#1baf7a",
               "Ajuste": "#eda100", "Revisión / Diagnóstico": "#9CA3AF"}
+
+
+def _norm(texto) -> str:
+    s = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", s).strip().upper()
+
+
+def es_multiequipo(equipo, area, linea) -> bool:
+    """Paro general / de planta / de ambas líneas: mantenimiento suele tocar
+    piezas de varios equipos, así que el cierre pide el equipo de cada pieza."""
+    return (_norm(equipo) in settings.EQUIPOS_MULTI
+            or _norm(area) in settings.AREAS_MULTI
+            or _norm(linea) in settings.LINEAS_MULTI)
+
+
+def separar_equipos(eq_str: str, n: int, defecto: str = "") -> list[str]:
+    """'Extrusor | Secador' -> lista de n equipos alineada con los componentes.
+    Si la columna viene vacía o no cuadra (cierres viejos), usa `defecto`."""
+    eqs = [e.strip() for e in str(eq_str or "").split("|")] if str(eq_str or "").strip() else []
+    eqs = ["" if e == SIN_COMPONENTE else e for e in eqs]
+    if len(eqs) != n:
+        return [defecto] * n
+    return [e or defecto for e in eqs]
 
 
 def _txt(df, col):

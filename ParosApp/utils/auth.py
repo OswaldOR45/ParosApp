@@ -84,7 +84,7 @@ def requiere_empresa(titulo: str = "Acceso a Mantenimiento") -> str:
         rol = st.session_state[estado_key]
         with st.sidebar:
             st.caption(f"Sesión de mantenimiento: **{rol}**")
-            if st.button("🔓 Cerrar sesión", use_container_width=True):
+            if st.button("🔓 Cerrar sesión", width="stretch"):
                 st.session_state[estado_key] = None
                 st.rerun()
         return rol
@@ -104,7 +104,7 @@ def requiere_empresa(titulo: str = "Acceso a Mantenimiento") -> str:
     with st.form("login_mtto"):
         pwd = st.text_input("Contraseña", type="password")
         ok = st.form_submit_button("Entrar", type="primary",
-                                   use_container_width=True)
+                                   width="stretch")
     if ok:
         rol = _rol_para_password(pwd)
         if rol:
@@ -132,7 +132,7 @@ def requiere_password(seccion: str = "mantenimiento",
     if st.session_state.get(estado_key):
         with st.sidebar:
             if st.button("🔓 Cerrar sesión de mantenimiento",
-                         use_container_width=True):
+                         width="stretch"):
                 st.session_state[estado_key] = False
                 st.rerun()
         return
@@ -151,7 +151,7 @@ def requiere_password(seccion: str = "mantenimiento",
     with st.form(f"login_{seccion}"):
         pwd = st.text_input("Contraseña", type="password")
         ok = st.form_submit_button("Entrar", type="primary",
-                                   use_container_width=True)
+                                   width="stretch")
 
     if ok:
         if _password_correcta(seccion, pwd):

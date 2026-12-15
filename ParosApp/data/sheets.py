@@ -296,6 +296,18 @@ def guardar_acr(registro: dict):
     """
     ws = _ws(settings.HOJA_ACRS)
     mapa, header = _mapa_columnas(ws)
+    # Columnas opcionales nuevas (p. ej. EQUIPO_COMPONENTE): si la hoja aún no
+    # las tiene y el registro trae valor, se agregan al final del encabezado.
+    nuevas = [settings.FIELD_TO_HEADER_ACR[c] for c in settings.ACR_COLUMNAS_OPCIONALES
+              if str(registro.get(c, "")).strip()
+              and _norm(settings.FIELD_TO_HEADER_ACR[c]) not in mapa]
+    if nuevas:
+        n_hdr = len(header)
+        if ws.col_count < n_hdr + len(nuevas):
+            ws.add_cols(n_hdr + len(nuevas) - ws.col_count)
+        for k, enc in enumerate(nuevas, start=1):
+            ws.update_cell(1, n_hdr + k, enc)
+        mapa, header = _mapa_columnas(ws)
     fila = [""] * len(header)
     faltantes = []
     for clave, valor in registro.items():
@@ -304,7 +316,8 @@ def guardar_acr(registro: dict):
             continue
         idx = mapa.get(_norm(encabezado))
         if idx is None:
-            faltantes.append(encabezado)
+            if clave not in settings.ACR_COLUMNAS_OPCIONALES:
+                faltantes.append(encabezado)
             continue
         fila[idx - 1] = valor
     if faltantes:
