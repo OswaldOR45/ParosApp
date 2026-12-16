@@ -34,6 +34,7 @@ from data.sheets import (leer_paros, cargar_catalogos, leer_rol_turnos,
                          guardar_rol_turnos)
 from utils.tiempo import hhmm_a_horas, hoy_mx
 from utils.auth import verificar_password
+from utils import rol as rolx
 from utils.filtros import (selector_periodo, filtrar_fechas, filtrar_linea,
                            filtrar_grupo, expandir_por_linea, marcar_hijos,
                            pareto_fig, vitales_80, barras_comparadas,
@@ -306,80 +307,271 @@ def mostrar_tnd(df_prog: pd.DataFrame, area_key: str, ini: ddate, fin: ddate,
                            key=f"{key}_csv")
 
 
-def formulario_rol_turnos(rol: pd.DataFrame):
-    """Captura de excepciones de turno (vacaciones, 12 h, dobles, descansos)."""
-    with st.expander("🗓️ Turnos especiales (vacaciones, 12 h, doble turno)"):
-        st.caption("Por defecto cada grupo trabaja **8 h al día**. Registra aquí "
-                   "solo los días distintos para que el TND sea correcto. Si te "
-                   "equivocas, vuelve a registrar el mismo día y grupo: manda el último.")
-        # El flag va en una llave propia: el valor de un text_input se borra
-        # en cuanto el campo deja de dibujarse, y eso volvería a bloquear.
-        if not st.session_state.get("rol_autorizado"):
-            pwd = st.text_input("Contraseña", type="password", key="rol_pwd",
-                                help="La de administrador (rol_password o mantenimiento_password).")
-            if pwd:
-                if verificar_password("rol", pwd) or verificar_password("mantenimiento", pwd):
-                    st.session_state["rol_autorizado"] = True
-                    st.rerun()
-                else:
-                    st.error("Contraseña incorrecta.")
+def _autorizar_rol() -> bool:
+    """Contraseña de administrador para EDITAR el rol (ver es libre)."""
+    # El flag va en una llave propia: el valor de un text_input se borra en
+    # cuanto el campo deja de dibujarse, y eso volvería a bloquear.
+    if st.session_state.get("rol_autorizado"):
+        return True
+    pwd = st.text_input("Contraseña para editar", type="password", key="rol_pwd",
+                        help="La de administrador (rol_password o mantenimiento_password).")
+    if pwd:
+        if verificar_password("rol", pwd) or verificar_password("mantenimiento", pwd):
+            st.session_state["rol_autorizado"] = True
+            st.rerun()
         else:
-            caso = st.segmented_control(
-                "Caso", ["Vacaciones de un grupo", "Día específico"],
-                default="Vacaciones de un grupo", key="rol_caso") or "Vacaciones de un grupo"
-            hoy = hoy_mx().date()
-            rango = st.date_input("Del / al", value=(hoy, hoy), format="DD/MM/YYYY",
-                                  key="rol_rango")
-            if not (isinstance(rango, (tuple, list)) and len(rango) == 2):
-                st.caption("Elige también la fecha final.")
-                ini, fin = (rango[0], rango[0]) if rango else (hoy, hoy)
-            else:
-                ini, fin = rango
-            dias = pd.date_range(ini, fin, freq="D").date
+            st.error("Contraseña incorrecta.")
+    return False
 
+
+def _guardar_rol(filas: list[dict], msg: str):
+    try:
+        n = guardar_rol_turnos(filas)
+        st.toast(f"{msg} · {n} registro(s) en {settings.HOJA_ROL_TURNOS}", icon="✅")
+        st.rerun()
+    except Exception as e:
+        st.error(f"No se pudo guardar: {e}")
+
+
+_CELDA_ESTILO = {
+    "normal":      ("rgba(148,163,184,.16)", "1px solid transparent"),
+    "descanso":    ("transparent", "1px dashed rgba(148,163,184,.8)"),
+    "especial":    ("rgba(234,160,0,.22)", "1px solid transparent"),
+    "personal":    ("rgba(124,58,237,.18)", "1px solid transparent"),
+    "sin_horario": ("rgba(234,160,0,.22)", "1px dashed rgba(234,160,0,.9)"),
+}
+
+
+def _clase_celda(reg: dict) -> str:
+    if reg["tipo"] == "especial":
+        return "especial" if rolx.etiqueta_preset(reg) in rolx.PRESETS else "personal"
+    return reg["tipo"]
+
+
+def _grid_semana(estado: dict, dias: list, cob: dict, sel_dia, hoy) -> str:
+    """Cuadrícula grupo × día en HTML (solo lectura; se edita abajo)."""
+    th = "padding:4px 2px;font-weight:600;font-size:12px;text-align:center"
+    html = ['<div style="overflow-x:auto"><table style="border-collapse:separate;'
+            'border-spacing:4px;width:100%;table-layout:fixed;font-size:13px">',
+            '<tr><th style="width:72px"></th>']
+    for d in dias:
+        marca = " · hoy" if d == hoy else ""
+        borde = "border-bottom:2px solid #2a78d6;" if d == sel_dia else ""
+        html.append(f'<th style="{th};{borde}">{rolx.DIAS_CORTO[d.weekday()]} {d.day}'
+                    f'<span style="font-weight:400;opacity:.7">{marca}</span></th>')
+    html.append("</tr>")
+    for g in rolx.GRUPOS:
+        html.append(f'<tr><td style="font-weight:600;color:{COLOR_GRUPO[g]}">Grupo {g}</td>')
+        for d in dias:
+            reg = estado[(d, g)]
+            clase = _clase_celda(reg)
+            fondo, borde = _CELDA_ESTILO[clase]
+            if clase == "descanso":
+                txt, sub = "D", "no trabajó"
+            elif clase == "normal":
+                txt, sub = "8", ""
+            elif clase == "sin_horario":
+                txt, sub = f"{reg['horas']:g} h", "sin horario"
+            else:
+                txt, sub = f"{reg['horas']:g} h", f"{reg['ini']}–{reg['fin']}"
+            sel = "outline:2px solid #2a78d6;" if d == sel_dia else ""
+            tip = (reg["nota"] or "").replace('"', "'")
+            html.append(
+                f'<td title="{tip}" style="background:{fondo};border:{borde};{sel}'
+                f'border-radius:6px;text-align:center;padding:6px 2px;line-height:1.2">'
+                f'<b>{txt}</b>' + (f'<div style="font-size:11px;opacity:.85">{sub}</div>' if sub else "")
+                + "</td>")
+        html.append("</tr>")
+    html.append('<tr><td style="opacity:.7;font-size:12px">Total</td>')
+    for d in dias:
+        c = cob[d]
+        color = "#16a34a" if c["ok"] and not c["min_extra"] else ("#2563eb" if c["ok"] else "#dc2626")
+        if c["modo"] == "paro":
+            color = "#64748b"
+        html.append(f'<td style="text-align:center;font-size:11px;color:{color};font-weight:600">'
+                    f'{c["corto"]}</td>')
+    html.append("</tr></table></div>")
+    return "".join(html)
+
+
+def _timeline_dia(c: dict, dia) -> go.Figure | None:
+    """Línea de tiempo del día de turno: 05:00 → 05:00 del día siguiente."""
+    if not c["barras"] and not c["huecos"]:
+        return None
+    t0 = pd.Timestamp(dia) + pd.Timedelta(minutes=rolx.CORTE)
+    color = {"especial": "#eab308", "normal": "#94a3b8", "arrastre": "#a78bfa"}
+    fig = go.Figure()
+    filas = []
+    for etq, a, b, clase in c["barras"]:
+        fin = min(b, rolx.MIN_DIA)
+        extra = f" (sale {rolx.hora_rel(b)} del día siguiente)" if b > rolx.MIN_DIA else ""
+        fila = etq if clase != "especial" else f"Grupo {etq}"
+        filas.append(fila)
+        fig.add_bar(y=[fila], x=[(fin - a) * 60000], base=[t0 + pd.Timedelta(minutes=a)],
+                    orientation="h", marker_color=color[clase], showlegend=False,
+                    marker_pattern_shape="/" if clase == "normal" else "",
+                    hovertemplate=(f"<b>{fila}</b><br>{rolx.hora_rel(a)}–{rolx.hora_rel(b)}"
+                                   f"{extra}<extra></extra>"))
+    for a, b in c["huecos"]:
+        filas.append("⚠ Sin cubrir")
+        fig.add_bar(y=["⚠ Sin cubrir"], x=[(b - a) * 60000], base=[t0 + pd.Timedelta(minutes=a)],
+                    orientation="h", marker_color="#dc2626", showlegend=False,
+                    hovertemplate=f"Hueco {rolx.hora_rel(a)}–{rolx.hora_rel(b)}<extra></extra>")
+    for _, _, a, b in c["traslapes"]:
+        fig.add_vrect(x0=t0 + pd.Timedelta(minutes=a), x1=t0 + pd.Timedelta(minutes=min(b, rolx.MIN_DIA)),
+                      fillcolor="#2563eb", opacity=0.10, line_width=0)
+    orden = list(dict.fromkeys(filas))
+    fig.update_layout(height=110 + 34 * len(orden), barmode="overlay",
+                      margin=dict(t=10, b=30, l=10, r=10),
+                      xaxis=dict(type="date", range=[t0, t0 + pd.Timedelta(days=1)],
+                                 tickformat="%H:%M", dtick=3 * 3600000, showgrid=True),
+                      yaxis=dict(categoryorder="array", categoryarray=orden[::-1], automargin=True))
+    return fig
+
+
+def pestana_rol(rol: pd.DataFrame):
+    """Pestaña «Rol de turnos»: semana, detalle del día y edición."""
+    hoy = hoy_mx().date()
+    st.session_state.setdefault("rol_lunes", hoy - timedelta(days=hoy.weekday()))
+    lunes = st.session_state["rol_lunes"]
+
+    n1, n2, n3, n4 = st.columns([1, 1, 1, 3], vertical_alignment="center")
+    if n1.button("◀ Anterior", key="rol_prev", width="stretch"):
+        st.session_state["rol_lunes"] = lunes - timedelta(days=7); st.rerun()
+    if n2.button("Esta semana", key="rol_hoy", width="stretch"):
+        st.session_state["rol_lunes"] = hoy - timedelta(days=hoy.weekday()); st.rerun()
+    if n3.button("Siguiente ▶", key="rol_next", width="stretch"):
+        st.session_state["rol_lunes"] = lunes + timedelta(days=7); st.rerun()
+    dias = [lunes + timedelta(days=i) for i in range(7)]
+    n4.markdown(f"**Semana {lunes.isocalendar()[1]}** · {dias[0]:%d/%m} – {dias[-1]:%d/%m/%Y}")
+
+    # estado + cobertura (incluye el día anterior para los turnos que se pasan de las 05:00)
+    estado = rolx.estado_rol(rol, [lunes - timedelta(days=1)] + dias)
+    cob = {d: rolx.cobertura_dia(estado, d) for d in dias}
+
+    etiquetas = {f"{rolx.DIAS_CORTO[d.weekday()]} {d.day}": d for d in dias}
+    defecto = next((k for k, d in etiquetas.items() if d == hoy), next(iter(etiquetas)))
+    if st.session_state.get("rol_dia_sel") not in etiquetas:
+        st.session_state["rol_dia_sel"] = defecto
+    sel_txt = st.session_state["rol_dia_sel"]
+    sel_dia = etiquetas[sel_txt]
+
+    st.markdown(_grid_semana(estado, dias, cob, sel_dia, hoy), unsafe_allow_html=True)
+    st.caption("Gris = 8 h normal · ámbar = turno especial con horario · morado = "
+               "horario personalizado · **D** = no trabajó · el horario es el del día "
+               "en que el turno **empieza** (05:00 → 05:00).")
+    malos = [d for d in dias if not cob[d]["ok"]]
+    if malos:
+        st.warning("Revisa: " + " · ".join(
+            f"**{rolx.DIAS_CORTO[d.weekday()]} {d.day}**: {cob[d]['texto']}" for d in malos),
+            icon="⚠️")
+
+    # ---- Día ------------------------------------------------------------
+    st.markdown("##### Detalle del día")
+    st.segmented_control("Día", list(etiquetas), key="rol_dia_sel", label_visibility="collapsed")
+    sel_dia = etiquetas[st.session_state.get("rol_dia_sel") or defecto]
+    c = cob[sel_dia]
+    if c["modo"] == "paro":
+        st.info("Nadie trabajó este día (paro de planta).")
+    elif c["modo"] == "suma":
+        st.warning(f"{c['texto']}. Hay turnos especiales capturados **sin horario**: "
+                   "edítalos abajo con su entrada y salida para revisar huecos y traslapes.")
+    else:
+        fig = _timeline_dia(c, sel_dia)
+        if fig is not None:
+            st.plotly_chart(fig, width="stretch", key="rol_timeline")
+        for e1, e2, a, b in c["traslapes"]:
+            st.info(f"Traslape {rolx.hora_rel(a)}–{rolx.hora_rel(b)} entre **{e1}** y **{e2}** "
+                    f"({(b - a) / 60:g} h): se cuentan como horas extra.", icon="➕")
+        for a, b in c["huecos"]:
+            st.error(f"Sin cubrir de {rolx.hora_rel(a)} a {rolx.hora_rel(b)} "
+                     f"({(b - a) / 60:g} h). ¿Falta registrar un turno o una hora extra?",
+                     icon="⚠️")
+        if c["barras"] and any(b[3] == "normal" for b in c["barras"]):
+            st.caption("Las barras rayadas son turnos normales de 8 h: su horario depende "
+                       "de la rotación, se muestran en el corte que les queda libre.")
+
+    # ---- Editar ----------------------------------------------------------
+    st.markdown(f"##### Editar {rolx.DIAS_CORTO[sel_dia.weekday()]} {sel_dia:%d/%m}")
+    if not _autorizar_rol():
+        return
+    g = st.segmented_control("Grupo", rolx.GRUPOS, key="rol_ed_grupo") or None
+    if g:
+        reg = estado[(sel_dia, g)]
+        actual = rolx.etiqueta_preset(reg)
+        k_op = f"rol_op_{sel_dia}_{g}"
+        opcion = st.segmented_control("Turno", list(rolx.PRESETS) + [rolx.PERSONALIZADO],
+                                      default=actual, key=k_op) or actual
+        ini = fin = ""
+        if opcion == rolx.PERSONALIZADO:
+            d_ini = rolx.a_min(reg["ini"]) if reg["ini"] else 13 * 60
+            d_fin = rolx.a_min(reg["fin"]) if reg["fin"] else 23 * 60
+            c1, c2, c3 = st.columns(3)
+            t_ini = c1.time_input("Entrada", value=dtime(d_ini // 60, d_ini % 60),
+                                  step=rolx.PASO_MIN * 60, key=f"rol_ini_{sel_dia}_{g}")
+            t_fin = c2.time_input("Salida", value=dtime(d_fin // 60, d_fin % 60),
+                                  step=rolx.PASO_MIN * 60, key=f"rol_fin_{sel_dia}_{g}")
+            ini, fin = t_ini.strftime("%H:%M"), t_fin.strftime("%H:%M")
+            horas = rolx.horas_de(ini, fin)
+            c3.metric("Horas", f"{horas:g} h")
+            if rolx.a_min(fin) <= rolx.a_min(ini):
+                st.caption(f"Sale a las {fin} del día siguiente.")
+        else:
+            horas, ini, fin = rolx.PRESETS[opcion]
+        nota = st.text_input("Motivo (opcional)", key=f"rol_nota_{sel_dia}_{g}",
+                             value=reg["nota"],
+                             placeholder="Horas extra, salió temprano, cubre vacaciones de…")
+        sin_cambio = (abs(horas - reg["horas"]) < 1e-6 and ini == reg["ini"] and fin == reg["fin"]
+                      and nota.strip() == reg["nota"])
+        if st.button(f"Guardar grupo {g} · {sel_dia:%d/%m}: "
+                     + (f"{horas:g} h {ini}–{fin}" if ini else
+                        ("no trabajó" if horas == 0 else f"{horas:g} h")),
+                     type="primary", key="rol_guardar_uno", disabled=sin_cambio):
+            _guardar_rol([{"fecha": sel_dia, "grupo": g, "horas": horas,
+                           "hora_inicio": ini, "hora_fin": fin, "nota": nota.strip()}],
+                         f"Grupo {g} {sel_dia:%d/%m}")
+        st.caption("Para corregir, vuelve a guardar el mismo día y grupo: manda el último.")
+
+    with st.expander("📋 Plantillas para varios días"):
+        tipo = st.segmented_control("Plantilla", ["Vacaciones de un grupo", "Paro de planta"],
+                                    default="Vacaciones de un grupo", key="rol_pl_tipo")
+        rango = st.date_input("Del / al", value=(sel_dia, sel_dia), format="DD/MM/YYYY",
+                              key="rol_pl_rango")
+        if not (isinstance(rango, (tuple, list)) and len(rango) == 2):
+            st.caption("Elige también la fecha final.")
+        else:
+            ini_r, fin_r = rango
             filas = []
-            if caso == "Vacaciones de un grupo":
-                g_vac = st.segmented_control("Grupo de vacaciones", GRUPOS, key="rol_gvac")
-                if g_vac:
-                    otros = [g for g in GRUPOS if g != g_vac]
-                    st.info(f"Se registrará: grupo **{g_vac} = 0 h** y grupos "
-                            f"**{' y '.join(otros)} = 12 h** durante {len(dias)} día(s).")
-                    for d in dias:
-                        filas.append({"fecha": d, "grupo": g_vac, "horas": 0,
-                                      "nota": f"Vacaciones {g_vac}"})
-                        for g in otros:
-                            filas.append({"fecha": d, "grupo": g, "horas": 12,
-                                          "nota": f"Cubre vacaciones {g_vac}"})
-            else:
+            if tipo == "Vacaciones de un grupo":
                 c1, c2 = st.columns(2)
-                with c1:
-                    g_sel = st.segmented_control("Grupo", GRUPOS, key="rol_g")
-                with c2:
-                    h_sel = st.segmented_control(
-                        "Horas trabajadas", ["0 (no trabajó)", "8 (normal)", "12", "16 (doble)"],
-                        key="rol_h")
-                nota = st.text_input("Nota (opcional)", key="rol_nota")
-                if g_sel and h_sel:
-                    h = int(h_sel.split()[0])
-                    filas = [{"fecha": d, "grupo": g_sel, "horas": h, "nota": nota}
-                             for d in dias]
+                sale = c1.segmented_control("Sale de vacaciones", rolx.GRUPOS, key="rol_pl_sale")
+                cubre = None
+                if sale:
+                    otros = [x for x in rolx.GRUPOS if x != sale]
+                    cubre = c2.segmented_control("Cubre de día (05–17)", otros, key="rol_pl_dia")
+                if sale and cubre:
+                    noche = next(x for x in otros if x != cubre)
+                    filas = rolx.plantilla_vacaciones(ini_r, fin_r, sale, cubre)
+                    st.info(f"Grupo **{sale}**: no trabaja · **{cubre}**: 05:00–17:00 · "
+                            f"**{noche}**: 17:00–05:00, del {ini_r:%d/%m} al {fin_r:%d/%m}. "
+                            "Después puedes ajustar cualquier día a mano.")
+            else:
+                filas = rolx.plantilla_paro_planta(ini_r, fin_r)
+                st.info(f"Los tres grupos en 0 h del {ini_r:%d/%m} al {fin_r:%d/%m}.")
+            if filas and st.button(f"Aplicar plantilla ({len(filas)} registros)",
+                                   key="rol_pl_guardar"):
+                _guardar_rol(filas, tipo)
 
-            if filas and st.button(f"Guardar {len(filas)} registro(s)", type="primary",
-                                   key="rol_guardar"):
-                try:
-                    n = guardar_rol_turnos(filas)
-                    st.toast(f"{n} registro(s) guardados en {settings.HOJA_ROL_TURNOS}", icon="✅")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"No se pudo guardar: {e}")
-
-        if not rol.empty:
-            st.markdown("**Excepciones registradas (últimos 60 días)**")
-            lim = hoy_mx().date() - timedelta(days=60)
+    if not rol.empty:
+        with st.expander("🕑 Historial de cambios (últimos 60 días)"):
+            lim = hoy - timedelta(days=60)
             v = rol[rol["fecha"] >= lim].sort_values(["fecha", "grupo"], ascending=[False, True])
-            st.dataframe(v.rename(columns={"fecha": "Fecha", "grupo": "Grupo",
-                                           "horas": "Horas", "nota": "Nota"}),
+            st.dataframe(v.rename(columns={"fecha": "Fecha", "grupo": "Grupo", "horas": "Horas",
+                                           "hora_inicio": "Entrada", "hora_fin": "Salida",
+                                           "nota": "Nota", "registrado": "Registrado"})
+                          [["Fecha", "Grupo", "Horas", "Entrada", "Salida", "Nota", "Registrado"]],
                          width="stretch", hide_index=True)
+            st.caption("Se muestra el registro vigente de cada día y grupo.")
 
 
 def _paretos_lado_a_lado(dfs: dict, colores: dict, eje: str, cat: str, key: str):
@@ -444,7 +636,9 @@ def filtrar_area(d: pd.DataFrame, area: str) -> pd.DataFrame:
 
 df_areas = df_raw[df_raw["area_key"].notna()].copy()     # solo para el TND
 
-tab_sup, tab_mtto = st.tabs(["👷 Supervisores", "🔧 Mantenimiento"])
+rol = leer_rol_turnos()
+tab_sup, tab_mtto, tab_rol = st.tabs(["👷 Supervisores", "🔧 Mantenimiento",
+                                    "🗓️ Rol de turnos"])
 
 # ===========================================================================
 # PESTAÑA SUPERVISORES
@@ -552,13 +746,13 @@ with tab_sup:
     if (fin_s - ini_s).days > 62:
         st.info("Periodo largo: el mapa de calor puede verse comprimido. "
                 "Usa «Este mes» o un rango para ver el detalle por día.")
-    rol = leer_rol_turnos()
     bases = base_turnos(rol)
     for ak in areas_tnd:
         mostrar_tnd(d_prog[d_prog["area_key"] == ak], ak, ini_s, fin_s,
                     grupos_tnd, lineas_tnd, key=f"tnd_{ak}", bases=bases)
 
-    formulario_rol_turnos(rol)
+    st.caption("¿Vacaciones, 12 h u horas extra? Regístralo en la pestaña **🗓️ Rol de turnos** "
+               "para que el TND use las horas reales.")
 
 # ===========================================================================
 # PESTAÑA MANTENIMIENTO
@@ -625,3 +819,12 @@ with tab_mtto:
             if empresa == "Todas":
                 rep = d["apoyo"].value_counts()
                 st.caption(" · ".join(f"{k}: {v}" for k, v in rep.items()))
+
+# ===========================================================================
+# PESTAÑA ROL DE TURNOS
+# ===========================================================================
+with tab_rol:
+    st.caption("Horas que trabajó cada grupo. Por defecto todos trabajan **8 h**; registra "
+               "aquí vacaciones, turnos de 12 h, dobles u horas extra para que el TND sea "
+               "correcto.")
+    pestana_rol(rol)

@@ -337,7 +337,8 @@ def leer_rol_turnos() -> pd.DataFrame:
     Si la hoja no existe o está vacía -> DataFrame vacío (todo es turno normal).
     Para la misma fecha+grupo se queda la ÚLTIMA fila capturada.
     """
-    vacio = pd.DataFrame(columns=["fecha", "grupo", "horas", "nota"])
+    vacio = pd.DataFrame(columns=["fecha", "grupo", "horas", "nota", "registrado",
+                                  "hora_inicio", "hora_fin"])
     try:
         valores = _ws(settings.HOJA_ROL_TURNOS).get_all_values()
     except Exception:
@@ -351,13 +352,31 @@ def leer_rol_turnos() -> pd.DataFrame:
 
     fecha = pd.to_datetime(df["FECHA"], format="%Y-%m-%d", errors="coerce")
     fecha = fecha.fillna(pd.to_datetime(df["FECHA"], dayfirst=True, errors="coerce"))
+
+    def _hhmm(col):
+        """'5:00', '05:00:00' o vacío -> 'HH:MM' o ''."""
+        def f(v):
+            p = str(v).strip().split(":")
+            try:
+                h, m = int(p[0]), int(p[1])
+            except (ValueError, IndexError):
+                return ""
+            return f"{h % 24:02d}:{m:02d}" if 0 <= h <= 24 and 0 <= m < 60 else ""
+        return df.get(col, pd.Series("", index=df.index)).map(f)
+
     out = pd.DataFrame({
         "fecha": fecha.dt.date,
         "grupo": df["GRUPO"].astype(str).str.strip().str.upper(),
         "horas": pd.to_numeric(df["HORAS"].astype(str).str.replace(",", "."),
                                errors="coerce"),
         "nota": df.get("NOTA", pd.Series("", index=df.index)).astype(str).str.strip(),
+        "registrado": df.get("REGISTRADO", pd.Series("", index=df.index)).astype(str).str.strip(),
+        "hora_inicio": _hhmm("HORA_INICIO"),
+        "hora_fin": _hhmm("HORA_FIN"),
     })
+    # Un horario a medias no sirve: o los dos o ninguno.
+    incompleto = (out["hora_inicio"] == "") | (out["hora_fin"] == "")
+    out.loc[incompleto, ["hora_inicio", "hora_fin"]] = ""
     out = out.dropna(subset=["fecha", "horas"])
     out = out[out["grupo"] != ""]
     return out.drop_duplicates(["fecha", "grupo"], keep="last").reset_index(drop=True)
@@ -379,12 +398,33 @@ def guardar_rol_turnos(filas: list[dict]) -> int:
             cols=len(settings.ENCABEZADOS_ROL))
         ws.append_row(settings.ENCABEZADOS_ROL, value_input_option="RAW")
 
+    # Escribe por NOMBRE de encabezado. Si la hoja es anterior al horario
+    # (sin HORA_INICIO / HORA_FIN), agrega esas columnas al final.
+    header = [h for h in ws.row_values(1)]
+    faltan = [h for h in settings.ENCABEZADOS_ROL if _norm(h) not in {_norm(x) for x in header}]
+    if faltan:
+        if ws.col_count < len(header) + len(faltan):
+            ws.add_cols(len(header) + len(faltan) - ws.col_count)
+        for k, h in enumerate(faltan, start=1):
+            ws.update_cell(1, len(header) + k, h)
+        header += faltan
+    pos = {_norm(h): i for i, h in enumerate(header)}
+
     from utils.tiempo import ahora_mx
     sello = ahora_mx().strftime("%Y-%m-%d %H:%M:%S")
-    datos = [[f["fecha"].strftime("%Y-%m-%d"), str(f["grupo"]).upper(),
-              f["horas"], f.get("nota", ""), sello] for f in filas]
-    # RAW: la fecha se guarda como texto AAAA-MM-DD y no depende del idioma
-    # de la hoja de cálculo.
+    datos = []
+    for f in filas:
+        valores = {"FECHA": f["fecha"].strftime("%Y-%m-%d"),
+                   "GRUPO": str(f["grupo"]).upper(), "HORAS": f["horas"],
+                   "NOTA": f.get("nota", ""), "REGISTRADO": sello,
+                   "HORA_INICIO": f.get("hora_inicio", "") or "",
+                   "HORA_FIN": f.get("hora_fin", "") or ""}
+        fila = [""] * len(header)
+        for k, v in valores.items():
+            fila[pos[_norm(k)]] = v
+        datos.append(fila)
+    # RAW: fecha y horas se guardan como texto (AAAA-MM-DD, HH:MM) y no
+    # dependen del idioma de la hoja de cálculo.
     ws.append_rows(datos, value_input_option="RAW")
     leer_rol_turnos.clear()
     return len(datos)

@@ -382,4 +382,8 @@ LINEAS_MULTI = {"LINEA 1 Y 2"}
 # ---------------------------------------------------------------------------
 HOJA_ROL_TURNOS = "ROL_TURNOS"
 HORAS_TURNO_NORMAL = 8
-ENCABEZADOS_ROL = ["FECHA", "GRUPO", "HORAS", "NOTA", "REGISTRADO"]
+ENCABEZADOS_ROL = ["FECHA", "GRUPO", "HORAS", "NOTA", "REGISTRADO",
+                   "HORA_INICIO", "HORA_FIN"]
+# HORA_INICIO / HORA_FIN (texto HH:MM): horario de un turno especial. Vacíos =
+# turno sin horario (normal de 8 h o registro viejo). Si la hoja no las tiene,
+# guardar_rol_turnos() las agrega al final.
