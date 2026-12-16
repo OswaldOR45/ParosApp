@@ -431,6 +431,17 @@ def _timeline_dia(c: dict, dia) -> go.Figure | None:
 
 def pestana_rol(rol: pd.DataFrame):
     """Pestaña «Rol de turnos»: semana, detalle del día y edición."""
+    # Si el servidor quedó con una versión vieja de data/sheets.py en memoria
+    # (pasa en Streamlit Cloud tras un push), faltan columnas: no tronar.
+    faltan = [c for c in ("nota", "registrado", "hora_inicio", "hora_fin") if c not in rol.columns]
+    if faltan:
+        rol = rol.copy()
+        for c in faltan:
+            rol[c] = ""
+        if {"hora_inicio", "hora_fin"} & set(faltan):
+            st.warning("La app se actualizó a medias y no lee los horarios. "
+                       "Pide un **Reboot app** en Streamlit Cloud (Manage app) antes de "
+                       "registrar turnos con horario.", icon="🔄")
     hoy = hoy_mx().date()
     st.session_state.setdefault("rol_lunes", hoy - timedelta(days=hoy.weekday()))
     lunes = st.session_state["rol_lunes"]
