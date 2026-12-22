@@ -254,7 +254,19 @@ MOTIVOS = [
      "dónde recibir producto (tolvas de PT, supersacos). Si se llenaron "
      "porque el equipo siguiente falló (ej. cosedora) → «MTTTO Correctivo» "
      "con el área de ese equipo. Si no se puede envasar porque el almacén "
-     "está lleno o no hay tarimas libres → «Almacén Lleno (baja venta)»."),
+     "está lleno o no hay tarimas libres → «Almacén Lleno (baja venta)». "
+     "Si envasado se detiene porque las tolvas de PT están VACÍAS → «Falta de "
+     "Producto Terminado»."),
+    ("Falta de Producto Terminado", NO_PROGRAMADO, CAT_FLUJO,
+     "Envasado se detiene porque alcanzó a extrusión: las tolvas de producto "
+     "terminado se vaciaron y hay que esperar a que vuelva a caer producto. "
+     "Área = EXTRUSIÓN (el proceso que no alcanzó a entregar), Equipo = "
+     "Envasado. Escribe qué tolva(s) quedaron vacías y qué producto se "
+     "esperaba. NO usar si: extrusión está parada por su propio paro (falla, "
+     "cambio de producto, falta de harina) → ese tiempo ya cuenta en el paro "
+     "de extrusión; falló la rastra o el elevador de PT → «MTTTO Correctivo» "
+     "con el área de ese equipo; el producto se atoró → «Atascamiento / "
+     "Taponamiento»."),
     ("Almacén Lleno (baja venta)", PROGRAMADO, CAT_DEMANDA,
      "Se detiene la línea porque el almacén de producto terminado está "
      "lleno por baja venta: no hay espacio para estibar o todas las tarimas "
